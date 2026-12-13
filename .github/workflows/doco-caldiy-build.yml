@@ -1,0 +1,53 @@
+name: doco - Build CalDIY image
+on:
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: doco-caldiy-build
+  cancel-in-progress: false
+jobs:
+  image:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 120
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          repository: jemyto/CalDIY
+          ref: a4a01a0fa8253254e8c7ab848aeca2cf7ccb4f1f
+          persist-credentials: false
+      - name: Check revision and runner capacity
+        run: |
+          test "$(git rev-parse HEAD)" = a4a01a0fa8253254e8c7ab848aeca2cf7ccb4f1f
+          free -m
+          df -h .
+          test "$(awk '/MemTotal/ {print $2}' /proc/meminfo)" -ge 14000000
+          test "$(df -Pk . | awk 'NR==2 {print $4}')" -ge 25000000
+      - name: Create disposable build database
+        run: |
+          docker run -d --name caldiy-build-db -p 127.0.0.1:5432:5432 -e POSTGRES_USER=build -e POSTGRES_PASSWORD=build-only-disposable -e POSTGRES_DB=caldiy postgres:18
+          for attempt in $(seq 1 30); do
+            if docker exec caldiy-build-db pg_isready -U build -d caldiy; then exit 0; fi
+            sleep 2
+          done
+          exit 1
+      - name: Build pinned source without production credentials
+        run: |
+          docker build --network host --label org.opencontainers.image.revision=a4a01a0fa8253254e8c7ab848aeca2cf7ccb4f1f --build-arg DATABASE_URL=postgresql://build:build-only-disposable@127.0.0.1:5432/caldiy --build-arg NEXTAUTH_SECRET=build-only-not-for-runtime-000000000000 --build-arg CALENDSO_ENCRYPTION_KEY=0123456789abcdef0123456789abcdef --build-arg CALCOM_TELEMETRY_DISABLED=1 --build-arg MAX_OLD_SPACE_SIZE=6144 -t doco-caldiy:a4a01a0 .
+      - name: Export image and integrity receipt
+        run: |
+          mkdir -p /tmp/caldiy-artifact
+          docker image inspect doco-caldiy:a4a01a0 --format '{{.Id}}' > /tmp/caldiy-artifact/image-id.txt
+          git rev-parse HEAD > /tmp/caldiy-artifact/source-commit.txt
+          docker save doco-caldiy:a4a01a0 | gzip -1 > /tmp/caldiy-artifact/image.tar.gz
+          cd /tmp/caldiy-artifact
+          sha256sum image.tar.gz > SHA256SUMS
+      - uses: actions/upload-artifact@v4
+        with:
+          name: doco-caldiy-a4a01a0
+          path: /tmp/caldiy-artifact/
+          retention-days: 1
+          compression-level: 0
+      - name: Stop disposable database
+        if: always()
+        run: docker stop caldiy-build-db || true
