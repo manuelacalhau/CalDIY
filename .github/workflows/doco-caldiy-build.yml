@@ -45,8 +45,8 @@ jobs:
         run: |
           printf '%s' "$PATCH_B64" | base64 --decode > /tmp/meet.patch
           printf '%s' "$REGRESSION_B64" | base64 --decode > /tmp/calendar-description.test.mjs
-          echo '09099745aa9d3b3d35d3564e24fd2fd242f7a76c384d85683de3ae69b67ec4a3  /tmp/meet.patch' | sha256sum --check --strict
-          echo 'bc2047ea13d9c69547fedf55d161dc1f3b879dd5d2d5da6d2dd89648101d374d  /tmp/calendar-description.test.mjs' | sha256sum --check --strict
+          echo '806954f16e21d7bcc99b9e796814aee10c62389345dde3a8fe2d641670d423e6  /tmp/meet.patch' | sha256sum --check --strict
+          echo '5f2dad9bda0c6423f933d9ebc6d3fa3eb8e813babafaf5fcd6a10d7a186a0ba2  /tmp/calendar-description.test.mjs' | sha256sum --check --strict
           cp packages/app-store/googlecalendar/lib/CalendarService.ts /tmp/CalendarService.original.ts
           git apply --check /tmp/meet.patch
           git apply /tmp/meet.patch
@@ -89,7 +89,7 @@ jobs:
           test "$(df -Pk . | awk 'NR==2 {print $4}')" -ge 35000000
       - name: Build isolated candidate without production credentials
         run: |
-          docker build --network host --label org.opencontainers.image.revision=a4a01a0fa8253254e8c7ab848aeca2cf7ccb4f1f --label br.com.agenciadoco.patch=09099745aa9d3b3d35d3564e24fd2fd242f7a76c384d85683de3ae69b67ec4a3 --build-arg DATABASE_URL="$DATABASE_URL" --build-arg NEXTAUTH_SECRET="$NEXTAUTH_SECRET" --build-arg CALENDSO_ENCRYPTION_KEY="$CALENDSO_ENCRYPTION_KEY" --build-arg CALCOM_TELEMETRY_DISABLED=1 --build-arg MAX_OLD_SPACE_SIZE=6144 -t doco-caldiy:meet-description-v1 .
+          docker build --network host --label org.opencontainers.image.revision=a4a01a0fa8253254e8c7ab848aeca2cf7ccb4f1f --label br.com.agenciadoco.patch=806954f16e21d7bcc99b9e796814aee10c62389345dde3a8fe2d641670d423e6 --build-arg DATABASE_URL="$DATABASE_URL" --build-arg NEXTAUTH_SECRET="$NEXTAUTH_SECRET" --build-arg CALENDSO_ENCRYPTION_KEY="$CALENDSO_ENCRYPTION_KEY" --build-arg CALCOM_TELEMETRY_DISABLED=1 --build-arg MAX_OLD_SPACE_SIZE=6144 -t doco-caldiy:meet-description-v1 .
       - name: Export candidate and integrity receipt
         run: |
           df -Pk .
