@@ -1,43 +1,113 @@
-name: doco - Measure disposable runner capacity
+name: doco - Validate and build Meet description fix
 on:
   workflow_dispatch:
+    inputs:
+      patch_b64:
+        description: Reviewed patch, base64 encoded
+        required: true
+        type: string
+      regression_b64:
+        description: Reviewed regression suite, base64 encoded
+        required: true
+        type: string
 permissions:
   contents: read
 concurrency:
   group: doco-caldiy-build
   cancel-in-progress: false
 jobs:
-  capacity:
+  image:
     runs-on: ubuntu-24.04
-    timeout-minutes: 5
+    timeout-minutes: 120
+    env:
+      DATABASE_URL: postgresql://build:build-only-disposable@127.0.0.1:5432/caldiy
+      NEXTAUTH_SECRET: build-only-not-for-runtime-000000000000
+      CALENDSO_ENCRYPTION_KEY: 0123456789abcdef0123456789abcdef
+      CALCOM_TELEMETRY_DISABLED: '1'
+      HUSKY: '0'
     steps:
-      - name: Measure without dependencies, database or build
-        shell: bash
+      - uses: actions/checkout@v4
+        with:
+          repository: jemyto/CalDIY
+          ref: a4a01a0fa8253254e8c7ab848aeca2cf7ccb4f1f
+          persist-credentials: false
+      - name: Check capacity and fixed source
         run: |
-          python3 - <<'PY'
-          import json, os, shutil
-          memory = {}
-          with open('/proc/meminfo') as source:
-              for line in source:
-                  key, value = line.split(':', 1)
-                  if key in ('MemTotal', 'MemAvailable'):
-                      memory[key] = int(value.split()[0])
-          disk = shutil.disk_usage(os.getcwd())
-          result = {
-              'source_revision': 'a4a01a0fa8253254e8c7ab848aeca2cf7ccb4f1f',
-              'mode': 'measurement-only-no-checkout-no-build',
-              'memory_kib': memory,
-              'disk_total_bytes': disk.total,
-              'disk_free_bytes': disk.free,
-              'candidate_guard_unmodified': {
-                  'memory_min_kib': 14000000,
-                  'disk_min_kib': 35000000,
-                  'satisfied': memory['MemTotal'] >= 14000000 and disk.free // 1024 >= 35000000
-              },
-              'production_access': False,
-              'dependencies_installed': False
-          }
-          print(json.dumps(result, indent=2))
-          with open(os.environ['GITHUB_STEP_SUMMARY'], 'a') as summary:
-              summary.write('### CalDIY capacity measurement\n\n' + '\x60\x60\x60json\n' + json.dumps(result, indent=2) + '\n\x60\x60\x60\n')
-          PY
+          test "$(git rev-parse HEAD)" = a4a01a0fa8253254e8c7ab848aeca2cf7ccb4f1f
+          free -m
+          df -h .
+          test "$(awk '/MemTotal/ {print $2}' /proc/meminfo)" -ge 14000000
+          test "$(df -Pk . | awk 'NR==2 {print $4}')" -ge 35000000
+      - name: Verify reviewed inputs and apply only calendar patch
+        env:
+          PATCH_B64: ${{ inputs.patch_b64 }}
+          REGRESSION_B64: ${{ inputs.regression_b64 }}
+        run: |
+          printf '%s' "$PATCH_B64" | base64 --decode > /tmp/meet.patch
+          printf '%s' "$REGRESSION_B64" | base64 --decode > /tmp/calendar-description.test.mjs
+          echo '09099745aa9d3b3d35d3564e24fd2fd242f7a76c384d85683de3ae69b67ec4a3  /tmp/meet.patch' | sha256sum --check --strict
+          echo 'bc2047ea13d9c69547fedf55d161dc1f3b879dd5d2d5da6d2dd89648101d374d  /tmp/calendar-description.test.mjs' | sha256sum --check --strict
+          cp packages/app-store/googlecalendar/lib/CalendarService.ts /tmp/CalendarService.original.ts
+          git apply --check /tmp/meet.patch
+          git apply /tmp/meet.patch
+          test "$(git diff --name-only)" = packages/app-store/googlecalendar/lib/CalendarService.ts
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+      - name: Start disposable build database
+        run: |
+          docker run -d --name caldiy-build-db --memory 512m -p 127.0.0.1:5432:5432 -e POSTGRES_USER=build -e POSTGRES_PASSWORD=build-only-disposable -e POSTGRES_DB=caldiy postgres:18
+          for attempt in $(seq 1 30); do
+            if docker exec caldiy-build-db pg_isready -U build -d caldiy; then exit 0; fi
+            sleep 2
+          done
+          exit 1
+      - name: Install locked dependencies and validate changed file
+        run: |
+          corepack enable
+          yarn install --immutable
+          df -Pk .
+          yarn prisma generate
+          yarn biome check --write packages/app-store/googlecalendar/lib/CalendarService.ts
+          test "$(git diff --name-only)" = packages/app-store/googlecalendar/lib/CalendarService.ts
+      - name: Regression and repository checks before source publication
+        env:
+          CAL_ORIGINAL_FILE: /tmp/CalendarService.original.ts
+          CAL_PATCHED_FILE: ${{ github.workspace }}/packages/app-store/googlecalendar/lib/CalendarService.ts
+        run: |
+          node --test /tmp/calendar-description.test.mjs
+          yarn type-check:ci --force
+          yarn test packages/app-store/googlecalendar/lib/__tests__/CalendarService.test.ts
+      - name: Release check dependencies before Docker build
+        run: |
+          echo 'Disk after checks'
+          df -Pk .
+          find . -type d -name node_modules -prune -exec rm -rf -- {} +
+          yarn cache clean --all
+          echo 'Disk after check dependency cleanup'
+          df -Pk .
+          test "$(df -Pk . | awk 'NR==2 {print $4}')" -ge 35000000
+      - name: Build isolated candidate without production credentials
+        run: |
+          docker build --network host --label org.opencontainers.image.revision=a4a01a0fa8253254e8c7ab848aeca2cf7ccb4f1f --label br.com.agenciadoco.patch=09099745aa9d3b3d35d3564e24fd2fd242f7a76c384d85683de3ae69b67ec4a3 --build-arg DATABASE_URL="$DATABASE_URL" --build-arg NEXTAUTH_SECRET="$NEXTAUTH_SECRET" --build-arg CALENDSO_ENCRYPTION_KEY="$CALENDSO_ENCRYPTION_KEY" --build-arg CALCOM_TELEMETRY_DISABLED=1 --build-arg MAX_OLD_SPACE_SIZE=6144 -t doco-caldiy:meet-description-v1 .
+      - name: Export candidate and integrity receipt
+        run: |
+          df -Pk .
+          mkdir -p /tmp/caldiy-artifact
+          docker image inspect doco-caldiy:meet-description-v1 --format '{{.Id}}' > /tmp/caldiy-artifact/image-id.txt
+          git rev-parse HEAD > /tmp/caldiy-artifact/source-commit.txt
+          git diff --binary > /tmp/caldiy-artifact/applied.patch
+          cp /tmp/calendar-description.test.mjs /tmp/caldiy-artifact/
+          docker save doco-caldiy:meet-description-v1 | gzip -1 > /tmp/caldiy-artifact/image.tar.gz
+          df -Pk .
+          cd /tmp/caldiy-artifact
+          sha256sum image.tar.gz applied.patch calendar-description.test.mjs > SHA256SUMS
+      - uses: actions/upload-artifact@v4
+        with:
+          name: doco-caldiy-meet-description-${{ github.run_id }}
+          path: /tmp/caldiy-artifact/
+          retention-days: 1
+          compression-level: 0
+      - name: Stop disposable database
+        if: always()
+        run: docker stop caldiy-build-db || true
